@@ -44,3 +44,11 @@ export async function sendTaskNotification(task, content) {
   if (typeof result.id !== 'string' || !result.id) throw new Error(`QQ 未确认发送成功：${result.message || result.code || '缺少消息编号'}`)
   return result
 }
+
+export async function sendQqGroupMessage(groupOpenid, content) {
+  const result = await qqRequest(`/v2/groups/${encodeURIComponent(groupOpenid)}/messages`, {
+    method: 'POST', body: JSON.stringify({ msg_type: 0, content: content.slice(0, 1900) }),
+  })
+  if (typeof result.id !== 'string' || !result.id) throw new Error(`QQ 未确认发送成功：${result.message || result.code || '缺少消息编号'}`)
+  return result
+}

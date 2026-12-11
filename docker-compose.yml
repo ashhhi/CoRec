@@ -36,6 +36,7 @@ services:
       QQ_BOT_INTERNAL_TOKEN: ${QQ_BOT_INTERNAL_TOKEN:-}
       QQ_BOT_APP_ID: ${QQ_BOT_APP_ID:-}
       QQ_BOT_CLIENT_SECRET: ${QQ_BOT_CLIENT_SECRET:-}
+      QQ_DAILY_REPORT_TIME: ${QQ_DAILY_REPORT_TIME:-23:00}
     depends_on:
       db:
         condition: service_healthy

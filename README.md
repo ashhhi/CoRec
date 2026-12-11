@@ -98,6 +98,7 @@ Set these values in `.env` (keep the app secret and internal token private):
     QQ_BOT_APP_ID=your-app-id
     QQ_BOT_CLIENT_SECRET=your-client-secret
     QQ_BOT_INTERNAL_TOKEN=a-unique-random-secret-at-least-32-characters
+    QQ_DAILY_REPORT_TIME=23:00
     TZ=Asia/Shanghai
 
 Generate a distinct internal token with `openssl rand -hex 32`. The API and bot receive the same token from `.env`; it grants the bot access to the internal accounting endpoints, so do not reuse a database password or share it. Configure the existing `LLM_*` values as well. The model must support image input to process QQ pictures.
@@ -110,6 +111,8 @@ Start the bot alongside CoRec:
 Log in to CoRec, select the desired group, open the group panel, and generate a QQ binding code. Send the bot `绑定 <code>` in a private chat within 10 minutes. A code works once; generating another invalidates the previous code. Each CoRec account can bind one QQ identity and one active group, and binding again replaces its existing mapping. You can remove the binding from the same group panel.
 
 Send a text message or one image to record an entry. The bot asks for missing details and saves complete entries. When another entry in the same group has the same date, type and amount, the bot lists possible duplicates and waits for `确认` or `取消`. Send `重新开始` to discard an unfinished conversation. QQ may deliver the same event more than once; processed message IDs are stored to prevent repeat processing. The bot stores unfinished conversation context, including its latest image, in MySQL for up to 24 hours; processed event hashes are retained for up to seven days. Completed conversations are cleared.
+
+Ask the bot naturally in private chat or mention it in a bound QQ group, for example `账本现在还剩多少钱？`, `今天收入和支出怎么样？`, or `这个月在购物上花了多少？`. It uses the model to identify the requested dates, income/expense type and category, then reads the matching values from the current ledger; the model does not invent figures or execute generated SQL. Queries are limited to the bound ledger and a maximum 367-day date range. The exact commands `余额`, `查余额`, and `今日收支` remain available as shortcuts. Each bound QQ group also receives an automatic daily report at 23:00 Hong Kong time by default. Set `QQ_DAILY_REPORT_TIME=HH:mm` in `.env` to change the report time; report data uses Hong Kong dates and includes today's totals and current account balances. The API retries failed reports, and QQ must allow proactive group messages for scheduled delivery.
 
 For QQ group chat, enable group @ message access for the bot in QQ Open Platform and add the bot to the QQ group. The CoRec group owner first mentions the bot and sends `绑定` in that chat. In the CoRec group panel, enter the returned request code under **QQ 群聊绑定**, then mention the bot again in the same chat and send `确认绑定 <code>` with the code displayed on the website. The request expires after 10 minutes. Each QQ group links to one CoRec ledger, and each ledger links to one QQ group.
 

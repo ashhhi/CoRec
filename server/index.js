@@ -9,7 +9,8 @@ import mysql from 'mysql2/promise'
 import { claimGroupBinding, ensureQqGroupSchema, getGroupBinding, getGroupBindingStatus, groupCodePattern, qqOpenidPattern, removeGroupBinding } from './qq-group.js'
 import { ensureGroupSchema, GroupError, managesGroup, registerGroupRoutes } from './groups.js'
 import { ensureTaskSchema, registerTaskRoutes, startTaskWorker } from './tasks.js'
-import { sendTaskNotification } from './qq-api.js'
+import { sendQqGroupMessage, sendTaskNotification } from './qq-api.js'
+import { ensureDailyReportSchema, startDailyReportWorker } from './daily-report.js'
 import { getAccountBalances } from './ledger.js'
 import { ensureAuditSchema, auditMiddleware, auditRequest, registerAuditRoutes } from './audit.js'
 import { validateIncomeSavings, ledgerTimeNow, resolveEntryTime, canEditLedgerEntry } from './ledger-protocol.js'
@@ -103,7 +104,7 @@ async function requireAuth(request, response, next) {
     const internalToken = process.env.QQ_BOT_INTERNAL_TOKEN || ''
     const suppliedToken = request.get('X-CoRec-Bot-Token') || ''
     if (suppliedToken) {
-      if (request.method !== 'POST' || !/^\/api\/groups\/\d+\/(?:llm\/chat|expenses|tasks|tasks\/action)$/.test(request.path)) return response.status(403).json({ error: '服务接口无权限。' })
+      if (request.method !== 'POST' || !/^\/api\/groups\/\d+\/(?:llm\/chat|expenses|tasks|tasks\/action|balance|ledger-query)$/.test(request.path)) return response.status(403).json({ error: '服务接口无权限。' })
       const expected = Buffer.from(internalToken)
       const supplied = Buffer.from(suppliedToken)
       if (expected.length < 32 || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return response.status(401).json({ error: '服务认证失败。' })
@@ -336,6 +337,7 @@ async function ensureSchema() {
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`)
   await ensureQqGroupSchema(pool)
   await ensureTaskSchema(pool)
+  await ensureDailyReportSchema(pool)
   await ensureAuditSchema(pool)
 }
 
@@ -692,6 +694,44 @@ app.get('/api/groups/:groupId/ledger', requireAuth, requireGroupMember, async (r
   response.json({ expenses: rows.map(serializeExpense), balance: balances.activityCents / 100, savingsBalance: balances.savingsCents / 100 })
 })
 
+app.post('/api/groups/:groupId/balance', requireAuth, requireGroupMember, async (request, response) => {
+  if (!request.get('X-CoRec-Bot-Token')) return response.status(403).json({ error: '余额查询仅供 QQ 机器人使用。' })
+  const balances = await getAccountBalances(pool, request.group.id)
+  const date = ledgerTimeNow().slice(0, 10)
+  const [rows] = await pool.execute(`SELECT entry_type, category, COUNT(*) AS count, SUM(amount_cents) AS cents
+    FROM expenses WHERE group_id = ? AND date = ? AND entry_type IN ('income', 'expense')
+    GROUP BY entry_type, category ORDER BY entry_type, category`, [request.group.id, date])
+  response.set('Cache-Control', 'no-store').json({
+    date, activityBalance: balances.activityCents / 100, savingsBalance: balances.savingsCents / 100,
+    entries: rows.map((row) => ({ type: row.entry_type, category: row.category, count: Number(row.count), amount: Number(row.cents) / 100 })),
+  })
+})
+
+app.post('/api/groups/:groupId/ledger-query', requireAuth, requireGroupMember, async (request, response) => {
+  if (!request.get('X-CoRec-Bot-Token')) return response.status(403).json({ error: '账本统计仅供 QQ 机器人使用。' })
+  const query = request.body?.query
+  const validDate = (value) => {
+    if (typeof value !== 'string' || !datePattern.test(value)) return false
+    const parsed = new Date(`${value}T00:00:00Z`)
+    return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value
+  }
+  if (!query || !validDate(query.startDate) || !validDate(query.endDate)
+    || query.startDate > query.endDate || !['expense', 'income'].includes(query.type)) {
+    return response.status(400).json({ error: '统计日期、收支类型或分类无效。' })
+  }
+  const start = Date.parse(`${query.startDate}T00:00:00Z`)
+  const end = Date.parse(`${query.endDate}T00:00:00Z`)
+  if (end - start > 366 * 24 * 60 * 60 * 1000) return response.status(400).json({ error: '单次统计范围不能超过 367 天。' })
+  const allowedCategories = query.type === 'expense' ? categories : incomeCategories
+  if (query.category != null && !allowedCategories.has(query.category)) return response.status(400).json({ error: '统计分类无效。' })
+  const conditions = ['group_id = ?', 'date >= ?', 'date <= ?', 'entry_type = ?']
+  const parameters = [request.group.id, query.startDate, query.endDate, query.type]
+  if (query.category) { conditions.push('category = ?'); parameters.push(query.category) }
+  const [rows] = await pool.execute(`SELECT category, COUNT(*) AS count, SUM(amount_cents) AS cents FROM expenses
+    WHERE ${conditions.join(' AND ')} GROUP BY category ORDER BY category`, parameters)
+  response.set('Cache-Control', 'no-store').json({ entries: rows.map((row) => ({ category: row.category, count: Number(row.count), amount: Number(row.cents) / 100 })) })
+})
+
 function validateExpenseInput(value, request, defaultTime) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new GroupError(400, '账单内容无效。')
   const { date, time: suppliedTime = null, merchant, productName = '', note = '', category, amount, savingsAmount = 0, payerId, type = 'expense', transferDirection = null } = value
@@ -879,6 +919,7 @@ app.use((error, _request, response, _next) => {
 
 async function shutdown() {
   await stopTaskWorker()
+  await stopDailyReportWorker()
   server.close(async () => {
     await pool.end()
     process.exit(0)
@@ -907,6 +948,7 @@ const stopTaskWorker = startTaskWorker(pool, {
     return data.output_text || data.output?.flatMap((item) => item.content || []).map((item) => item.text || '').join('\n') || data.choices?.[0]?.message?.content
   },
 })
+const stopDailyReportWorker = startDailyReportWorker(pool, sendQqGroupMessage)
 
 process.on('SIGTERM', shutdown)
 process.on('SIGINT', shutdown)
