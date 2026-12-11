@@ -123,7 +123,7 @@ function validateSelect(ast) {
 }
 
 export function prepareLedgerQueries(queries) {
-  assert(Array.isArray(queries) && queries.length > 0 && queries.length <= 3, '每次最多执行 3 条账本查询。')
+  assert(Array.isArray(queries) && queries.length > 0 && queries.length <= 5, '每次最多执行 5 条账本查询。')
   return queries.map((item) => {
     assert(item && typeof item.sql === 'string' && item.sql.length <= 2000, 'SQL 内容无效或过长。')
     const statements = parser.astify(item.sql, { database: 'MySQL' })
@@ -140,9 +140,13 @@ export async function runLedgerQueries(pool, groupId, queries) {
     await connection.query('SET TRANSACTION READ ONLY')
     await connection.beginTransaction()
     const results = []
-    for (const query of prepared) {
+    for (const [index, query] of prepared.entries()) {
+      const startedAt = Date.now()
+      console.info('Ledger SQL executing.', { groupId, query: index + 1, purpose: query.purpose, sql: query.sql })
       const [rows] = await connection.execute(query.sql, [groupId])
-      results.push({ purpose: query.purpose, truncated: rows.length > 50, rows: rows.slice(0, 50).map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, typeof value === 'bigint' ? value.toString() : value]))) })
+      const truncated = rows.length > 50
+      console.info('Ledger SQL completed.', { groupId, query: index + 1, rowCount: Math.min(rows.length, 50), truncated, durationMs: Date.now() - startedAt })
+      results.push({ purpose: query.purpose, truncated, rows: rows.slice(0, 50).map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, typeof value === 'bigint' ? value.toString() : value]))) })
     }
     await connection.commit()
     return results

@@ -712,8 +712,10 @@ app.post('/api/groups/:groupId/ledger-query', requireAuth, requireGroupMember, a
   if (!request.get('X-CoRec-Bot-Token')) return response.status(403).json({ error: '账本统计仅供 QQ 机器人使用。' })
   try {
     const results = await runLedgerQueries(pool, request.group.id, request.body?.queries)
+    console.info('Ledger query request completed.', { groupId: request.group.id, queryCount: results.length })
     response.set('Cache-Control', 'no-store').json({ results })
   } catch (error) {
+    console.error('Ledger query request failed.', { groupId: request.group.id, error: error.message })
     response.status(400).json({ error: error.message || '账本查询无法执行。' })
   }
 })
