@@ -196,11 +196,13 @@ async function parseMessage(binding, messages, chat, automatic = false, reviewRe
     : '用户可能要求记账或任务提醒。按最新意图处理；图片默认记账。'
   const reviewInstruction = reviewRecent ? '用户本次@机器人，前面的群消息是此前收到但未处理的内容。请检查这些消息和当前消息，优先处理其中最近且明确的未完成账本查询、记账或任务请求；不要重复处理已有 assistant 回复确认已完成的账单。' : ''
   const system = `你是 CoRec 账本助手。当前香港时间 ${now}（UTC+8）。${payerInstruction}支出分类：${categories.join('、')}。收入分类：${incomeCategories.join('、')}。${purpose}${reviewInstruction}只返回 JSON：{"reply":"回复","intent":"expense、task、balance或ledger_query","expenses":[],"task":null,"taskAction":null,"ledgerQuery":null}。用户询问账本余额、还剩多少钱、账户里有多少，或查询今天收支时，返回 intent="balance"，expenses 为空数组；不要自己编造余额或账单数据，系统会返回实时账本数据。用户询问某段时间、分类或类型的账目统计时，返回 intent="ledger_query"，ledgerQuery={"startDate":"YYYY-MM-DD","endDate":"YYYY-MM-DD","type":"expense或income","category":"有效分类或null"}。日期必须按当前香港日期精确换算；例如本月范围从本月1日到今天。问“花了多少”“消费”“支出”时type为expense，问收入时为income；未指定分类时category为null。只处理明确的账本查询，不得生成SQL或猜测结果；缺少必要信息时用reply追问且ledgerQuery为null。明确收支类型、实际金额、分类后，expenses 中每笔为 {"type":"expense、income或transfer","savingsAmount":数字,"amount":数字,"date":"YYYY-MM-DD或null","time":"HH:mm或null","category":"分类","merchant":"商家名或空","productName":"商品名或空","note":"备注","payerName":"成员名"}。缺少金额、类型或分类时在 reply 询问缺失信息，expenses 为空数组；不要猜测金额，未提日期默认今天。商家只写真正的商家名，消费描述放备注。不要声称已保存。${ledgerTimeInstructions()}${savingsInstructions()}${batchInstructions()}${taskInstructions(now)}`
+  const sqlQueryInstructions = `对于只读账本统计问题，使用 intent="ledger_sql" 并生成 queries 数组，每项 {"sql":"单条 MySQL SELECT","purpose":"该查询的用途"}，最多3条。可读取的表只有 expenses，字段为 id, entry_type(expense/income/transfer), transfer_direction(to_savings/from_savings), date, transaction_time, merchant, product_name, note, category, amount_cents(分), income_savings_cents(分), payer(成员显示名)。金额使用 SUM(amount_cents)/100；统计只包含 expense 或 income 时要在 WHERE 中指定 entry_type。所有SQL必须 FROM expenses，指定具体字段，不得写SELECT *、JOIN、子查询、CTE、UNION、group_id或任何写操作；服务端会自动限制到当前账本、只读执行并限制结果行数。可为复杂问题生成多个独立SQL，随后系统会把结果交给你总结。日期按香港时间和用户问题精确换算。不支持的需求返回自然语言说明，不要假装查询成功。本段覆盖前文所有 ledger_query 输出格式及“不得生成SQL”的指示。`
   const recent = messages.slice(-8)
   const history = recent.map((message, index) => ({ ...message, content: message.content.slice(0, index === recent.length - 1 ? 3000 : 100) }))
   const lastImage = history.findLastIndex((message) => message.image)
   const imagePrompt = automatic ? '请判断图片是否含有账单。' : '请提取图片中的账单并记账。'
-  const input = [{ role: 'system', content: system }, ...history.map((message, index) => ({ role: message.role, content: message.content || imagePrompt, ...(index === lastImage ? { image: message.image } : {}) }))]
+  const modelSystem = `${system.replace('expense、task、balance或ledger_query', 'expense、task、balance、ledger_query或ledger_sql').replace('不得生成SQL或猜测结果；', '不得猜测结果；')}\n${sqlQueryInstructions}`
+  const input = [{ role: 'system', content: modelSystem }, ...history.map((message, index) => ({ role: message.role, content: message.content || imagePrompt, ...(index === lastImage ? { image: message.image } : {}) }))]
   let remaining = 4700 - system.length
   for (let index = input.length - 1; index > 0; index--) {
     input[index].content = input[index].content.slice(0, Math.max(0, Math.min(remaining, index === input.length - 1 ? 2400 : 100)))
@@ -208,7 +210,7 @@ async function parseMessage(binding, messages, chat, automatic = false, reviewRe
   }
   async function askModel(inputMessages) {
     const messagesWithIntentContract = inputMessages.map((message, index) => index === 0
-      ? { ...message, content: `${message.content}\n最终 JSON 的 intent 必须遵从上述 CoRec 意图列表；任务说明中的账单／任务意图约定不排除 balance 或 ledger_query。` }
+      ? { ...message, content: `${message.content}\n最终 JSON 的 intent 必须遵从 CoRec 意图列表。任务说明不排除 balance、ledger_query 或 ledger_sql；自由统计查询请返回 ledger_sql 和 queries。` }
       : message)
     const data = await corecRequest(binding, 'llm/chat', { messages: messagesWithIntentContract }, chat)
     const text = data.output_text || (data.output ? data.output.flatMap((item) => item.content || []).filter((item) => typeof item.text === 'string').map((item) => item.text).join('\n') : '') || data.choices?.[0]?.message?.content
@@ -217,10 +219,11 @@ async function parseMessage(binding, messages, chat, automatic = false, reviewRe
   }
   let result = await askModel(input)
   if (!automatic && lastImage >= 0 && result.intent !== 'task' && !result.task && !result.taskAction && !result.expense && !result.expenses?.length && typeof result.reply === 'string' && !/[?？]|请(?:问|补充|提供|确认|告知|说明|填写)|能否|是否/.test(result.reply)) {
-    result = await askModel([{ ...input[0], content: `${system} 不要只描述图片。信息齐全时必须返回 expenses 数组，信息不全时请具体追问。` }, ...input.slice(1)])
+    result = await askModel([{ ...input[0], content: `${modelSystem} 不要只描述图片。信息齐全时必须返回 expenses 数组，信息不全时请具体追问。` }, ...input.slice(1)])
   }
   if (result.intent === 'task' || result.task || result.taskAction) return { reply: typeof result.reply === 'string' ? result.reply.trim() : '请补充任务时间和内容。', intent: 'task', task: result.task, taskAction: result.taskAction }
   if (result.intent === 'balance') return { reply: '', intent: 'balance', expenses: [] }
+  if (result.intent === 'ledger_sql' && Array.isArray(result.queries)) return { reply: '', intent: 'ledger_sql', queries: result.queries, expenses: [] }
   if (result.intent === 'ledger_query' && result.ledgerQuery) return { reply: '', intent: 'ledger_query', ledgerQuery: result.ledgerQuery, expenses: [] }
   if (looksLikeLedgerQuery(messages.at(-1)?.content || '')) {
     console.warn('QQ ledger query intent not recognized by model.', { intent: result.intent || null, hasLedgerQuery: Boolean(result.ledgerQuery) })
@@ -312,16 +315,16 @@ async function handleMessage(chat, event, message) {
     const detail = (label, entries) => `${label}：¥${totalAmount(entries).toFixed(2)}${entries.length ? `\n${entries.map((entry) => `  ${entry.category} ¥${entry.amount.toFixed(2)}（${entry.count} 笔）`).join('\n')}` : '（0 笔）'}`
     return `账本余额${groupOpenid ? '' : `（${binding.group_name}）`}\n活动账户：¥${data.activityBalance.toFixed(2)}\n存款账户：¥${data.savingsBalance.toFixed(2)}\n\n${data.date} 今日收支\n${detail('收入', totals('income'))}\n${detail('支出', totals('expense'))}`
   }
-  const ledgerQueryReply = async (query) => {
+  const ledgerQueryReply = async (queries, question) => {
     await requireCurrentBinding(chat, binding)
-    const data = await corecRequest(binding, 'ledger-query', { query }, chat)
-    const label = query.type === 'income' ? '收入' : '支出'
-    const category = query.category ? ` · ${query.category}` : ''
-    if (!data.entries.length) return `${query.startDate} 至 ${query.endDate}${category}暂无${label}记录。`
-    const total = data.entries.reduce((sum, entry) => sum + entry.amount, 0)
-    const count = data.entries.reduce((sum, entry) => sum + entry.count, 0)
-    const lines = data.entries.map((entry) => `  ${entry.category} ¥${entry.amount.toFixed(2)}（${entry.count} 笔）`).join('\n')
-    return `${query.startDate} 至 ${query.endDate}${category}${label}：¥${total.toFixed(2)}（${count} 笔）${data.entries.length > 1 || !query.category ? `\n${lines}` : ''}`
+    const data = await corecRequest(binding, 'ledger-query', { queries }, chat)
+    const answer = await corecRequest(binding, 'llm/chat', { messages: [
+      { role: 'system', content: '你是 CoRec 账本分析助手。只根据提供的账本查询结果回答用户，不可推测或补造数字。金额字段若名为 amount_cents 或包含 cents，需除以100换算为元；没有结果就明确说明没有匹配记录。回答简洁中文，不要提SQL、数据库或内部实现。' },
+      { role: 'user', content: JSON.stringify({ question, results: data.results }) },
+    ] }, chat)
+    const text = answer.output_text || (answer.output ? answer.output.flatMap((item) => item.content || []).filter((item) => typeof item.text === 'string').map((item) => item.text).join('\n') : '') || answer.choices?.[0]?.message?.content
+    if (typeof text !== 'string' || !text.trim()) throw new Error('模型未能整理账本查询结果。')
+    return text.trim().slice(0, 1800)
   }
   if (mode === 'balance') return balanceReply()
 
@@ -388,7 +391,7 @@ async function handleMessage(chat, event, message) {
   const messages = [...previousMessages, ...(message.recentMessages || []), { role: 'user', content: text, ...(image ? { image } : {}) }].slice(-10)
   const result = await parseMessage(binding, messages, chat, automatic, Boolean(message.recentMessages?.length))
   if (result.intent === 'balance') return balanceReply()
-  if (result.intent === 'ledger_query') return ledgerQueryReply(result.ledgerQuery)
+  if (result.intent === 'ledger_sql') return ledgerQueryReply(result.queries, text)
   if (result.intent === 'task') {
     message.taskConversation = true
     await requireCurrentBinding(chat, binding)

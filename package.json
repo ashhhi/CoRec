@@ -16,7 +16,8 @@
     "cookie-parser": "latest",
     "express": "latest",
     "express-rate-limit": "latest",
-    "mysql2": "latest"
+    "mysql2": "latest",
+    "node-sql-parser": "5.4.0"
   },
   "devDependencies": {
     "concurrently": "latest",

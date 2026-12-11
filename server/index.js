@@ -12,6 +12,7 @@ import { ensureTaskSchema, registerTaskRoutes, startTaskWorker } from './tasks.j
 import { sendQqGroupMessage, sendTaskNotification } from './qq-api.js'
 import { ensureDailyReportSchema, startDailyReportWorker } from './daily-report.js'
 import { getAccountBalances } from './ledger.js'
+import { runLedgerQueries } from './ledger-query.js'
 import { ensureAuditSchema, auditMiddleware, auditRequest, registerAuditRoutes } from './audit.js'
 import { validateIncomeSavings, ledgerTimeNow, resolveEntryTime, canEditLedgerEntry } from './ledger-protocol.js'
 
@@ -709,27 +710,12 @@ app.post('/api/groups/:groupId/balance', requireAuth, requireGroupMember, async 
 
 app.post('/api/groups/:groupId/ledger-query', requireAuth, requireGroupMember, async (request, response) => {
   if (!request.get('X-CoRec-Bot-Token')) return response.status(403).json({ error: '账本统计仅供 QQ 机器人使用。' })
-  const query = request.body?.query
-  const validDate = (value) => {
-    if (typeof value !== 'string' || !datePattern.test(value)) return false
-    const parsed = new Date(`${value}T00:00:00Z`)
-    return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value
+  try {
+    const results = await runLedgerQueries(pool, request.group.id, request.body?.queries)
+    response.set('Cache-Control', 'no-store').json({ results })
+  } catch (error) {
+    response.status(400).json({ error: error.message || '账本查询无法执行。' })
   }
-  if (!query || !validDate(query.startDate) || !validDate(query.endDate)
-    || query.startDate > query.endDate || !['expense', 'income'].includes(query.type)) {
-    return response.status(400).json({ error: '统计日期、收支类型或分类无效。' })
-  }
-  const start = Date.parse(`${query.startDate}T00:00:00Z`)
-  const end = Date.parse(`${query.endDate}T00:00:00Z`)
-  if (end - start > 366 * 24 * 60 * 60 * 1000) return response.status(400).json({ error: '单次统计范围不能超过 367 天。' })
-  const allowedCategories = query.type === 'expense' ? categories : incomeCategories
-  if (query.category != null && !allowedCategories.has(query.category)) return response.status(400).json({ error: '统计分类无效。' })
-  const conditions = ['group_id = ?', 'date >= ?', 'date <= ?', 'entry_type = ?']
-  const parameters = [request.group.id, query.startDate, query.endDate, query.type]
-  if (query.category) { conditions.push('category = ?'); parameters.push(query.category) }
-  const [rows] = await pool.execute(`SELECT category, COUNT(*) AS count, SUM(amount_cents) AS cents FROM expenses
-    WHERE ${conditions.join(' AND ')} GROUP BY category ORDER BY category`, parameters)
-  response.set('Cache-Control', 'no-store').json({ entries: rows.map((row) => ({ category: row.category, count: Number(row.count), amount: Number(row.cents) / 100 })) })
 })
 
 function validateExpenseInput(value, request, defaultTime) {
