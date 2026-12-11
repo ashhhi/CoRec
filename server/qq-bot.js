@@ -24,6 +24,7 @@ const categories = ['餐饮', '交通', '娱乐', '购物', '居住', '其他']
 const incomeCategories = ['工资', '奖金', '退款', '其他收入']
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 const queues = new Map()
+const recentGroupMessages = new Map()
 const imageDomains = ['qpic.cn', 'qq.com', 'gtimg.cn', 'nt.qq.com.cn']
 let socket
 let heartbeat
@@ -184,7 +185,7 @@ function validateExpense(value, binding, members, defaultNow = ledgerTimeNow()) 
     note: typeof value.note === 'string' ? value.note.trim().slice(0, 250) : '' }
 }
 
-async function parseMessage(binding, messages, chat, automatic = false) {
+async function parseMessage(binding, messages, chat, automatic = false, reviewRecent = false) {
   const members = chat.groupOpenid ? null : (await pool.execute('SELECT a.id, a.display_name AS displayName FROM group_members gm JOIN accounts a ON a.id = gm.user_id WHERE gm.group_id = ?', [binding.group_id]))[0]
   const payerInstruction = members
     ? `群组成员：${members.map((member) => member.displayName).join('、')}。未指定付款人或收入归属时使用 ${binding.display_name}。`
@@ -193,7 +194,8 @@ async function parseMessage(binding, messages, chat, automatic = false) {
   const purpose = automatic
     ? '这是一条发在群里的普通消息。只有最新消息描述实际发生的收支、明确请求任务/提醒，或补充前文信息，才提取或追问。闲聊、报价、计划购买、无关图片或单独的数量返回 {"reply":"","expenses":[]}。不要把商品数量当成金额。'
     : '用户可能要求记账或任务提醒。按最新意图处理；图片默认记账。'
-  const system = `你是 CoRec 账本助手。当前香港时间 ${now}（UTC+8）。${payerInstruction}支出分类：${categories.join('、')}。收入分类：${incomeCategories.join('、')}。${purpose}只返回 JSON：{"reply":"回复","intent":"expense、task、balance或ledger_query","expenses":[],"task":null,"taskAction":null,"ledgerQuery":null}。用户询问账本余额、还剩多少钱、账户里有多少，或查询今天收支时，返回 intent="balance"，expenses 为空数组；不要自己编造余额或账单数据，系统会返回实时账本数据。用户询问某段时间、分类或类型的账目统计时，返回 intent="ledger_query"，ledgerQuery={"startDate":"YYYY-MM-DD","endDate":"YYYY-MM-DD","type":"expense或income","category":"有效分类或null"}。日期必须按当前香港日期精确换算；例如本月范围从本月1日到今天。问“花了多少”“消费”“支出”时type为expense，问收入时为income；未指定分类时category为null。只处理明确的账本查询，不得生成SQL或猜测结果；缺少必要信息时用reply追问且ledgerQuery为null。明确收支类型、实际金额、分类后，expenses 中每笔为 {"type":"expense、income或transfer","savingsAmount":数字,"amount":数字,"date":"YYYY-MM-DD或null","time":"HH:mm或null","category":"分类","merchant":"商家名或空","productName":"商品名或空","note":"备注","payerName":"成员名"}。缺少金额、类型或分类时在 reply 询问缺失信息，expenses 为空数组；不要猜测金额，未提日期默认今天。商家只写真正的商家名，消费描述放备注。不要声称已保存。${ledgerTimeInstructions()}${savingsInstructions()}${batchInstructions()}${taskInstructions(now)}`
+  const reviewInstruction = reviewRecent ? '用户本次@机器人，前面的群消息是此前收到但未处理的内容。请检查这些消息和当前消息，优先处理其中最近且明确的未完成账本查询、记账或任务请求；不要重复处理已有 assistant 回复确认已完成的账单。' : ''
+  const system = `你是 CoRec 账本助手。当前香港时间 ${now}（UTC+8）。${payerInstruction}支出分类：${categories.join('、')}。收入分类：${incomeCategories.join('、')}。${purpose}${reviewInstruction}只返回 JSON：{"reply":"回复","intent":"expense、task、balance或ledger_query","expenses":[],"task":null,"taskAction":null,"ledgerQuery":null}。用户询问账本余额、还剩多少钱、账户里有多少，或查询今天收支时，返回 intent="balance"，expenses 为空数组；不要自己编造余额或账单数据，系统会返回实时账本数据。用户询问某段时间、分类或类型的账目统计时，返回 intent="ledger_query"，ledgerQuery={"startDate":"YYYY-MM-DD","endDate":"YYYY-MM-DD","type":"expense或income","category":"有效分类或null"}。日期必须按当前香港日期精确换算；例如本月范围从本月1日到今天。问“花了多少”“消费”“支出”时type为expense，问收入时为income；未指定分类时category为null。只处理明确的账本查询，不得生成SQL或猜测结果；缺少必要信息时用reply追问且ledgerQuery为null。明确收支类型、实际金额、分类后，expenses 中每笔为 {"type":"expense、income或transfer","savingsAmount":数字,"amount":数字,"date":"YYYY-MM-DD或null","time":"HH:mm或null","category":"分类","merchant":"商家名或空","productName":"商品名或空","note":"备注","payerName":"成员名"}。缺少金额、类型或分类时在 reply 询问缺失信息，expenses 为空数组；不要猜测金额，未提日期默认今天。商家只写真正的商家名，消费描述放备注。不要声称已保存。${ledgerTimeInstructions()}${savingsInstructions()}${batchInstructions()}${taskInstructions(now)}`
   const recent = messages.slice(-8)
   const history = recent.map((message, index) => ({ ...message, content: message.content.slice(0, index === recent.length - 1 ? 3000 : 100) }))
   const lastImage = history.findLastIndex((message) => message.image)
@@ -205,7 +207,10 @@ async function parseMessage(binding, messages, chat, automatic = false) {
     remaining -= input[index].content.length
   }
   async function askModel(inputMessages) {
-    const data = await corecRequest(binding, 'llm/chat', { messages: inputMessages }, chat)
+    const messagesWithIntentContract = inputMessages.map((message, index) => index === 0
+      ? { ...message, content: `${message.content}\n最终 JSON 的 intent 必须遵从上述 CoRec 意图列表；任务说明中的账单／任务意图约定不排除 balance 或 ledger_query。` }
+      : message)
+    const data = await corecRequest(binding, 'llm/chat', { messages: messagesWithIntentContract }, chat)
     const text = data.output_text || (data.output ? data.output.flatMap((item) => item.content || []).filter((item) => typeof item.text === 'string').map((item) => item.text).join('\n') : '') || data.choices?.[0]?.message?.content
     if (typeof text !== 'string') throw new Error('模型没有返回文本。')
     return extractJson(text)
@@ -217,6 +222,9 @@ async function parseMessage(binding, messages, chat, automatic = false) {
   if (result.intent === 'task' || result.task || result.taskAction) return { reply: typeof result.reply === 'string' ? result.reply.trim() : '请补充任务时间和内容。', intent: 'task', task: result.task, taskAction: result.taskAction }
   if (result.intent === 'balance') return { reply: '', intent: 'balance', expenses: [] }
   if (result.intent === 'ledger_query' && result.ledgerQuery) return { reply: '', intent: 'ledger_query', ledgerQuery: result.ledgerQuery, expenses: [] }
+  if (looksLikeLedgerQuery(messages.at(-1)?.content || '')) {
+    console.warn('QQ ledger query intent not recognized by model.', { intent: result.intent || null, hasLedgerQuery: Boolean(result.ledgerQuery) })
+  }
   try {
     const expenses = expenseValues(result).map((value) => validateExpense(value, binding, members, now))
     return { reply: typeof result.reply === 'string' ? result.reply.trim() : automatic ? '' : '请补充账单信息。', expenses, expense: expenses.length === 1 ? expenses[0] : null }
@@ -226,6 +234,10 @@ async function parseMessage(binding, messages, chat, automatic = false) {
 
 function summary(expense) {
   return `${expense.date}${expense.time ? ` ${expense.time}` : ''} · ${entryLabel(expense)} · ${expense.category} · ¥${Number(expense.amount).toFixed(2)}${expense.type === 'income' ? ` · ${incomeAllocationLabel(expense)}` : ''}${expense.productName ? ` · ${expense.productName}` : ''}${expense.merchant && expense.merchant !== expense.category ? ` · ${expense.merchant}` : ''}`
+}
+
+function looksLikeLedgerQuery(text) {
+  return /余额|还剩|剩下多少|账上|账户里|(?:本月|这个月|上月|上个月|今年|去年|昨天|今天|最近\d+天).{0,16}(?:收入|支出|花|消费|购物|餐饮|交通|娱乐|居住|工资|奖金|退款)|(?:收入|支出|花|消费|购物|餐饮|交通|娱乐|居住|工资|奖金|退款).{0,16}(?:多少|几笔|统计|汇总)/.test(text)
 }
 
 function findImage(attachments) {
@@ -373,8 +385,8 @@ async function handleMessage(chat, event, message) {
   if (!text && !imageAttachment) return '请发送账单文字或图片。'
   const image = imageAttachment ? await readImage(imageAttachment) : undefined
   const previousMessages = image ? state.messages.map(({ image: _image, ...message }) => message) : state.messages
-  const messages = [...previousMessages, { role: 'user', content: text, ...(image ? { image } : {}) }].slice(-10)
-  const result = await parseMessage(binding, messages, chat, automatic)
+  const messages = [...previousMessages, ...(message.recentMessages || []), { role: 'user', content: text, ...(image ? { image } : {}) }].slice(-10)
+  const result = await parseMessage(binding, messages, chat, automatic, Boolean(message.recentMessages?.length))
   if (result.intent === 'balance') return balanceReply()
   if (result.intent === 'ledger_query') return ledgerQueryReply(result.ledgerQuery)
   if (result.intent === 'task') {
@@ -426,11 +438,28 @@ async function processEvent(chat, event, message) {
     if (error.code === 'ER_DUP_ENTRY') return
     throw error
   }
+  const recentKey = chat.groupOpenid ? `group:${chat.groupOpenid}:${chat.openid}` : null
+  if (recentKey && message.mention) {
+    const cutoff = Date.now() - 10 * 60 * 1000
+    message.recentMessages = (recentGroupMessages.get(recentKey) || [])
+      .filter((item) => item.createdAt >= cutoff)
+      .map((item) => ({ role: 'user', content: item.content }))
+  }
   let output
   try { output = await handleMessage(chat, event, message) } catch (error) {
     console.error('QQ message processing failed:', error.message)
     if ((message.mode === 'automatic' || message.mode === 'continuation') && !message.taskConversation) return
     output = message.mode === 'task' || message.taskConversation ? `任务处理失败：${error.message || '请稍后重试。'}` : chat.groupOpenid ? '处理失败，请稍后重试。' : `处理失败：${error.message || '请稍后重试。'}`
+  }
+  if (recentKey && message.mention) recentGroupMessages.delete(recentKey)
+  else if (recentKey && message.fullGroupMessage && !output && ['automatic', 'continuation'].includes(message.mode) && message.text) {
+    const binding = await getGroupBinding(pool, chat.groupOpenid, chat.openid)
+    if (binding) {
+      const cutoff = Date.now() - 10 * 60 * 1000
+      const pending = (recentGroupMessages.get(recentKey) || []).filter((item) => item.createdAt >= cutoff)
+      pending.push({ content: message.text.slice(0, 1000), createdAt: Date.now() })
+      recentGroupMessages.set(recentKey, pending.slice(-10))
+    }
   }
   if (output) await reply(chat, messageId, output)
 }
@@ -444,6 +473,8 @@ function queueEvent(event, eventType) {
   if (typeof openid !== 'string' || !qqOpenidPattern.test(openid) || typeof event?.id !== 'string' || !event.id || event.id.length > 512) return
   const message = classifyMessage(event, eventType)
   if (!message) return
+  message.mention = eventType === 'GROUP_AT_MESSAGE_CREATE' || (Array.isArray(event?.mentions) && event.mentions.some((member) => member?.is_you === true))
+  message.fullGroupMessage = eventType === 'GROUP_MESSAGE_CREATE' && !message.mention
 
   const chat = { openid, groupOpenid }
   const key = groupOpenid ? `group:${groupOpenid}:${openid}` : openid
