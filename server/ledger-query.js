@@ -39,6 +39,9 @@ function validateExpression(value, alias, aliases, allowStar = false) {
       case 'bool':
       case 'null':
         return
+      case 'star':
+        assert(allowStar, 'SQL 不允许使用 SELECT *，请指定字段。')
+        return
       case 'binary_expr':
         assert(binaryOperators.has(String(value.operator).toUpperCase()), 'SQL 使用了不支持的运算符。')
         validateExpression(value.left, alias, aliases)
@@ -76,7 +79,7 @@ function validateExpression(value, alias, aliases, allowStar = false) {
   }
   for (const [key, child] of Object.entries(value)) {
     if (['tableList', 'columnList', 'parentheses'].includes(key)) continue
-    validateExpression(child, alias, aliases)
+    validateExpression(child, alias, aliases, allowStar)
   }
 }
 
