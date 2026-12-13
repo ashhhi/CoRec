@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client'
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowDown,
+  ArrowDownUp,
+  ArrowUp,
   BadgeDollarSign,
   BookOpen,
   BriefcaseBusiness,
@@ -33,7 +36,7 @@ import ActivityPage from './ActivityPage.jsx'
 import Pagination from './Pagination.jsx'
 import LedgerColumnFilter from './LedgerColumnFilter.jsx'
 import LedgerCalendar from './LedgerCalendar.jsx'
-import { filterLedger, ledgerMemberOptions } from './ledgerFilters.js'
+import { filterLedger, ledgerMemberOptions, sortLedger } from './ledgerFilters.js'
 import { describeDuplicate, saveExpense, updateExpense } from './expenseApi.js'
 import { entryLabel, entrySign, transferDirections, incomeAllocationLabel, ledgerTimeNow, canEditLedgerEntry } from '../server/ledger-protocol.js'
 import './styles.css'
@@ -100,6 +103,7 @@ function App() {
   const [selectedCategories, setSelectedCategories] = useState(null)
   const [selectedMembers, setSelectedMembers] = useState(null)
   const [search, setSearch] = useState('')
+  const [amountSort, setAmountSort] = useState(null)
   const [ledgerPage, setLedgerPage] = useState(1)
   const [ledgerPageSize, setLedgerPageSize] = useState(20)
   const [showModal, setShowModal] = useState(false)
@@ -160,13 +164,17 @@ function App() {
       : [...Object.keys(categoryMeta), ...incomeCategories, '存款']
   const monthLabel = new Date(`${selectedMonth}-01T12:00:00`).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long' })
   const memberOptions = ledgerMemberOptions(members, transactions)
-  const visibleTransactions = filterLedger(transactions, { type: typeFilter, categories: selectedCategories, members: selectedMembers, search })
+  const visibleTransactions = sortLedger(filterLedger(transactions, { type: typeFilter, categories: selectedCategories, members: selectedMembers, search }), amountSort)
   const ledgerPageCount = Math.max(1, Math.ceil(visibleTransactions.length / ledgerPageSize))
   const currentLedgerPage = Math.min(ledgerPage, ledgerPageCount)
   const pagedTransactions = visibleTransactions.slice((currentLedgerPage - 1) * ledgerPageSize, currentLedgerPage * ledgerPageSize)
-  useEffect(() => { setLedgerPage(1) }, [activeGroupId, month, typeFilter, selectedCategories, selectedMembers, search, ledgerPageSize])
+  useEffect(() => { setLedgerPage(1) }, [activeGroupId, month, typeFilter, selectedCategories, selectedMembers, search, amountSort, ledgerPageSize])
   useEffect(() => { setLedgerPage((page) => Math.min(page, ledgerPageCount)) }, [ledgerPageCount])
   const hasColumnFilters = selectedCategories !== null || selectedMembers !== null
+
+  function toggleAmountSort() {
+    setAmountSort((current) => current === null ? 'desc' : current === 'desc' ? 'asc' : null)
+  }
   const monthIncome = transactions.reduce((total, item) => total + (item.type === 'income' ? Number(item.amount) : 0), 0)
   const monthExpense = transactions.reduce((total, item) => total + (item.type === 'expense' ? Number(item.amount) : 0), 0)
 
@@ -441,7 +449,7 @@ function App() {
             <label className="search-box"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="按商品名筛选" aria-label="按商品名筛选" /></label>
           </div>
           <div className="transactions-list">
-            <div className="transaction-header"><span>日期</span><span className="transaction-header-icon" /><LedgerColumnFilter key={`category:${activeGroupId}:${typeFilter}`} label="分类" options={filterCategories.map((category) => ({ value: category, label: category }))} selected={selectedCategories} onChange={setSelectedCategories} /><span>商品</span><span>商家</span><LedgerColumnFilter key={`member:${activeGroupId}`} label="成员" options={memberOptions} selected={selectedMembers} onChange={setSelectedMembers} align="right" /><span className="transaction-header-amount">金额</span></div>
+            <div className="transaction-header"><span>日期</span><span className="transaction-header-icon" /><LedgerColumnFilter key={`category:${activeGroupId}:${typeFilter}`} label="分类" options={filterCategories.map((category) => ({ value: category, label: category }))} selected={selectedCategories} onChange={setSelectedCategories} /><span>商品</span><span>商家</span><LedgerColumnFilter key={`member:${activeGroupId}`} label="成员" options={memberOptions} selected={selectedMembers} onChange={setSelectedMembers} align="right" /><button type="button" className={`transaction-header-sort${amountSort ? ' is-sorted' : ''}`} onClick={toggleAmountSort} aria-pressed={Boolean(amountSort)} aria-label={`按金额排序${amountSort === 'desc' ? '，当前从高到低' : amountSort === 'asc' ? '，当前从低到高' : ''}`} title={`按金额排序${amountSort === 'desc' ? '（从高到低）' : amountSort === 'asc' ? '（从低到高）' : ''}`}><span>金额</span>{amountSort === 'desc' ? <ArrowDown size={12} /> : amountSort === 'asc' ? <ArrowUp size={12} /> : <ArrowDownUp size={12} />}</button></div>
             {loading ? <div className="empty-state">正在加载账本…</div> : visibleTransactions.length ? pagedTransactions.map((item) => <TransactionRow key={item.id} item={item} today={today} onOpen={(item) => { setError(''); setSelectedTransaction(item) }} />) : <div className="empty-state">{transactions.length ? <>没有找到相关账单<div>调整分类、成员或商品名筛选试试</div></> : <>{allMonths ? '还没有账单' : '这个月还没有账单'}<div>记下群组的第一笔共同支出</div></>}</div>}
           </div>
           <Pagination label="账单" page={currentLedgerPage} pageSize={ledgerPageSize} total={visibleTransactions.length} disabled={loading} onPageChange={setLedgerPage} onPageSizeChange={(size) => { setLedgerPageSize(size); setLedgerPage(1) }} />

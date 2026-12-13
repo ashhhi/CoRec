@@ -24,3 +24,15 @@ export function filterLedger(transactions, { type, categories, members, search }
     && (!term || (item.productName || '').toLocaleLowerCase().includes(term))
   ))
 }
+
+export function sortLedger(transactions, amountSort) {
+  if (!amountSort) return transactions
+  return transactions
+    .map((item, index) => ({ item, index }))
+    .sort((left, right) => {
+      const amountDifference = Number(left.item.amount) - Number(right.item.amount)
+      if (amountDifference) return amountSort === 'asc' ? amountDifference : -amountDifference
+      return left.index - right.index
+    })
+    .map(({ item }) => item)
+}

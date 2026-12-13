@@ -140,7 +140,9 @@ button { border: 0; cursor: pointer; }
 @media (min-width: 761px) { .transactions-list .transaction-row, .transactions-list .transaction-header { grid-template-columns: 72px 36px minmax(50px, .55fr) minmax(0, 1.2fr) minmax(0, 1fr) 72px 110px; } }
 .transaction-header { display: grid; align-items: center; gap: 14px; min-height: 32px; color: #929b96; border-bottom: 1px solid #efede7; font-size: 10px; }
 .transaction-header > span { min-width: 0; overflow: hidden; white-space: nowrap; }
-.transaction-header-amount { text-align: right; }
+.transaction-header-sort { display: inline-flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 4px; padding: 0; color: inherit; background: transparent; font-size: inherit; white-space: nowrap; }
+.transaction-header-sort:hover, .transaction-header-sort:focus-visible, .transaction-header-sort.is-sorted { color: #c55f47; }
+.transaction-header-sort:focus-visible { outline: 2px solid #e8927d; outline-offset: 3px; border-radius: 3px; }
 .transaction-amount { white-space: nowrap; }
 .transaction-detail { max-height: 90dvh; overflow-y: auto; }
 .transaction-detail .modal-head { margin-bottom: 12px; }
